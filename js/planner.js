@@ -201,16 +201,20 @@ export function validatePlannerFeedResponse(value) {
     throw new TypeError('Events_Master feed events are missing');
   }
   const seen = new Set();
-  const events = value.events.map((event, index) => normalizeFeedEvent(event, index, true))
-    .filter((event) => {
-      const key = `${event.id}|${eventFingerprint(event.canonicalEvent || event.name, event.eventStart)}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
-  const issues = Array.isArray(value.issues)
-    ? value.issues.map(normalizeFeedIssue).filter(Boolean)
-    : [];
+  const skipped = [];
+  const usable = value.events.flatMap((event, index) => {
+    try { return [normalizeFeedEvent(event, index, true)]; }
+    catch (err) { skipped.push({ sourceRow: event?.sourceRow, name: event?.name, reason: err.message }); return []; }
+  });
+  if (value.events.length && !usable.length) throw new TypeError(skipped[0].reason);
+  const events = usable.filter((event) => {
+    const key = `${event.id}|${eventFingerprint(event.canonicalEvent || event.name, event.eventStart)}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  const issues = [...(Array.isArray(value.issues) ? value.issues : []), ...skipped]
+    .map(normalizeFeedIssue).filter(Boolean);
   return {
     version: PLANNER_FEED_VERSION,
     generatedAt,

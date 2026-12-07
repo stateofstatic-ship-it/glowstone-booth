@@ -9,7 +9,8 @@ import {
   monthCells,
   calendarEntries,
   entriesOnDate,
-  fitScore
+  fitScore,
+  isRejectedSalesEvent
 } from './planner.js';
 import { SUGGESTED_EVENTS } from './event-suggestions.js';
 import { syncResultParts } from './sync.js';
@@ -29,12 +30,14 @@ export function render() {
 function pendingSyncMarkup() {
   const count = db.days.filter((day) => day.closedAt && !day.synced && !day.mappingOnly).length;
   if (!count) return '';
+  const held = db.days.filter((day) => day.closedAt && !day.synced && !day.mappingOnly && isRejectedSalesEvent(db, eventById(day.eventId), day.date));
   let message = 'Saved on this device. Upload retries when the app reopens or reconnects.';
   if (!db.settings.syncUrl || !db.settings.syncKey) message = 'Add the Sync URL and key in Settings to upload these totals.';
   else if (db.syncReviewRequired) message = 'Review and confirm the pending POS import in Settings to resume uploads.';
   else if (navigator.onLine === false) message = 'Offline — keep this device’s data. Upload retries when you reconnect.';
   else if (ui.syncError) message = ui.syncError;
-  return `<div class="banner" role="status"><strong>${count} closed day(s) not confirmed in Google Sheets.</strong> ${esc(message)} Rejected-event records stay on this device. <button class="btn small" data-action="settings-open">Sync settings</button></div>`;
+  else if (held.length) message = `Held because the saved event list marks these rejected: ${held.map((day) => `${eventById(day.eventId)?.name || 'Unknown event'} ${fmtDate(day.date)}`).join(', ')}. Tap Review & sync to upload them anyway.`;
+  return `<div class="banner" role="status"><strong>${count} closed day(s) not confirmed in Google Sheets.</strong> ${esc(message)} <button class="btn small" data-action="settings-open">Sync settings</button></div>`;
 }
 
 function homeView() {
@@ -1001,7 +1004,7 @@ export function renderModal() {
       <button class="btn primary" style="width:100%" data-action="zettle-pick">Import Zettle report (.xlsx)</button>
       <input type="file" id="zettle-file" accept=".xlsx,.xls" hidden>
       <input type="file" id="backup-file" accept=".json,application/json" hidden>
-      <p class="sub" style="text-align:center">Glowstone Ops v0.7.8</p>`;
+      <p class="sub" style="text-align:center">Glowstone Ops v0.7.10</p>`;
   }
 
   if (ui.modal === 'insights') sheet = insightsMarkup();
@@ -1017,7 +1020,8 @@ export function renderModal() {
       <div class="card">
         ${parts.map((part) => `<div class="day-row"><span class="d">${esc(part)}</span></div>`).join('')}
       </div>
-      ${preview.batch.blocked.total ? `<p class="banner">${preview.batch.blocked.total} pending record${preview.batch.blocked.total === 1 ? '' : 's'} for ${esc(preview.batch.blocked.eventNames.join(', '))} stayed on this device because Events_Master marks the occurrence rejected.</p>` : ''}
+      ${preview.batch.blocked.eventNames.length ? `<p class="banner"><strong>Check before confirming:</strong> the saved event list marks ${esc(preview.batch.blocked.eventNames.join(', '))} rejected. These sales will upload if you confirm.</p>` : ''}
+      ${preview.batch.days.map((day) => `<div class="day-row"><span class="d">${fmtDate(day.date)}</span><span class="t">${esc(eventById(day.eventId)?.name || 'Unknown event')}</span><span class="m">${fmt(dayTotal(day))}</span></div>`).join('')}
       <p class="sub">Reviewed local batch: ${preview.batch.days.length} day(s), ${preview.batch.sales.length} app sale(s), ${preview.batch.ztx.length} POS receipt(s), and ${preview.batch.tombstones.length} deletion request(s).</p>
       <p class="sub">Google Sheets could change between preview and confirmation. The live sync rechecks your local batch and stops if it changed.</p>
       <div class="actions">

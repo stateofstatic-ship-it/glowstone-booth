@@ -859,7 +859,7 @@ function reportSyncError(prefix, err) {
   if (!ui.modal) render();
 }
 
-export function collectSyncBatch() {
+export function collectSyncBatch({ includeRejected = false } = {}) {
   const { syncUrl, syncKey } = db.settings;
   const pendingDays = db.days.filter((d) => d.closedAt && !d.synced && !d.mappingOnly);
   const pendingSales = db.sales.filter((s) => !s.synced);
@@ -869,9 +869,9 @@ export function collectSyncBatch() {
   const blockedDays = pendingDays.filter(rejectedDay);
   const blockedSales = pendingSales.filter((sale) => rejectedDay(dayById(sale.dayId)));
   const blockedZtx = pendingZtx.filter((txn) => rejectedDay(dayById(txn.dayId)));
-  const days = pendingDays.filter((day) => !blockedDays.includes(day));
-  const sales = pendingSales.filter((sale) => !blockedSales.includes(sale));
-  const ztx = pendingZtx.filter((txn) => !blockedZtx.includes(txn));
+  const days = includeRejected ? pendingDays : pendingDays.filter((day) => !blockedDays.includes(day));
+  const sales = includeRejected ? pendingSales : pendingSales.filter((sale) => !blockedSales.includes(sale));
+  const ztx = includeRejected ? pendingZtx : pendingZtx.filter((txn) => !blockedZtx.includes(txn));
   const blockedEvents = [...blockedDays, ...blockedSales.map((sale) => dayById(sale.dayId)), ...blockedZtx.map((txn) => dayById(txn.dayId))]
     .map((item) => item && eventById(item.eventId)?.name)
     .filter(Boolean);
@@ -880,7 +880,7 @@ export function collectSyncBatch() {
     sales: blockedSales,
     ztx: blockedZtx,
     eventNames: [...new Set(blockedEvents)],
-    total: blockedDays.length + blockedSales.length + blockedZtx.length
+    total: includeRejected ? 0 : blockedDays.length + blockedSales.length + blockedZtx.length
   };
   const evName = (dayId) => { const d = dayById(dayId); return d ? eventById(d.eventId)?.name || '' : ''; };
   const payload = {
@@ -906,6 +906,7 @@ export function collectSyncBatch() {
     ztx,
     tombstones,
     blocked,
+    includeRejected,
     payload,
     signature: syncPayloadSignature({ ...payload, syncUrl })
   };
@@ -980,12 +981,9 @@ export async function previewSync() {
     showToast('Set the Sync URL and key in Settings first');
     return;
   }
-  const batch = collectSyncBatch();
+  // A reviewed sync never withholds sales: the preview lists rejected-event days for the owner to confirm.
+  const batch = collectSyncBatch({ includeRejected: true });
   if (batchIsEmpty(batch)) {
-    if (batch.blocked.total) {
-      showToast(`${batch.blocked.total} rejected-event record(s) remain on this device; nothing eligible to sync.`);
-      return;
-    }
     if (db.syncReviewRequired) {
       db.syncReviewRequired = false;
       persist();
@@ -1000,7 +998,7 @@ export async function previewSync() {
     if (!isSafeDryRunResult(out)) {
       throw new Error('Apps Script must be updated before reviewed sync is available');
     }
-    if (collectSyncBatch().signature !== batch.signature) {
+    if (collectSyncBatch({ includeRejected: true }).signature !== batch.signature) {
       throw new Error('local data changed during preview; run it again');
     }
     ui.syncPreview = { batch, out, signature: batch.signature };
@@ -1020,7 +1018,7 @@ export async function confirmSync() {
   }
   const preview = ui.syncPreview;
   if (!preview) return;
-  const current = collectSyncBatch();
+  const current = collectSyncBatch({ includeRejected: true });
   if (current.signature !== preview.signature) {
     ui.syncPreview = null;
     ui.modal = 'settings';
@@ -1033,7 +1031,7 @@ export async function confirmSync() {
   try {
     const out = await postSync(preview.batch.syncUrl, { ...preview.batch.payload, dryRun: false });
     if (out.dryRun === true) throw new Error('server did not commit the reviewed changes');
-    if (collectSyncBatch().signature !== preview.signature) {
+    if (collectSyncBatch({ includeRejected: true }).signature !== preview.signature) {
       ui.syncPreview = null;
       ui.modal = 'settings';
       showToast('Sheet received the reviewed snapshot, but local data changed during sync. Preview again.');
@@ -1064,9 +1062,17 @@ export async function syncNow(auto) {
     showToast('POS imports are waiting for reviewed Sheet sync in Settings');
     return;
   }
-  const batch = collectSyncBatch();
+  let batch = collectSyncBatch();
+  if (batch.blocked.total) {
+    syncRequestInFlight = true;
+    try { await loadPlannerFeed(); }
+    finally { syncRequestInFlight = false; }
+    batch = collectSyncBatch();
+  }
   if (batchIsEmpty(batch)) {
-    if (batch.blocked.total) showToast(`${batch.blocked.total} rejected-event record(s) remain on this device.`);
+    syncRetryQueued = false;
+    if (batch.blocked.total) showToast('Sales held: event marked rejected. Tap Review & sync in Settings.');
+    if (!ui.modal) render();
     return;
   }
   syncRequestInFlight = true;
