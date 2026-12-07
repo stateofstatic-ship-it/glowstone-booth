@@ -1,4 +1,4 @@
-const VERSION = 'gs-ops-v0.7.9';
+const VERSION = 'gs-ops-v0.7.10';
 const ASSETS = [
   './',
   './index.html',
